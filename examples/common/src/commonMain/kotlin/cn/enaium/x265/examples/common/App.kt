@@ -84,8 +84,20 @@ fun runExample(frames: Int = Int.MAX_VALUE, driver: AppFrameDriver? = null) {
     try {
         imgui.init()
 
-        val fonts = ImGui.getIO().fonts
-        val density = maxOf(imgui.framebufferScale.x, imgui.framebufferScale.y, 1f).coerceAtMost(3f)
+        // imgui 1.93's AddFontDefault() picks the bitmap/vector face from
+        // io.displaySize and io.displayFramebufferScale, which the backend only
+        // publishes in newFrame(). Set them up front or the frame-2 recheck
+        // reports that the font heuristic changed.
+        val io = ImGui.getIO()
+        val scale = imgui.framebufferScale
+        val logical = window.size
+        if (logical.x > 0 && logical.y > 0) {
+            io.displaySize = ImVec2(logical.x.toFloat(), logical.y.toFloat())
+        }
+        io.displayFramebufferScale = ImVec2(maxOf(scale.x, 1f), maxOf(scale.y, 1f))
+
+        val fonts = io.fonts
+        val density = maxOf(scale.x, scale.y, 1f).coerceAtMost(3f)
         fonts.addFontDefault(
             ImFontConfig(
                 sizePixels = 13f * density,

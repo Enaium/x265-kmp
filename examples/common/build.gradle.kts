@@ -179,7 +179,7 @@ kotlin {
             dependencies {
                 implementation(libs.kotlinx.browser)
                 implementation(npm("@enaium/sdl-kmp", "1.0.14-fixed.3.4.18"))
-                implementation(npm("@enaium/imgui-kmp", "1.0.17-fixed.1.93.0"))
+                implementation(npm("@enaium/imgui-kmp", "1.0.19-fixed.1.93.1"))
                 implementation(npm("@enaium/camera-kmp", "1.0.0"))
             }
         }
@@ -196,17 +196,24 @@ val wasmNodeModules = rootProject.layout.buildDirectory.dir(
 )
 val hoistedWasmNodeModules = rootProject.layout.buildDirectory.dir("wasm/node_modules/@enaium")
 
-val copyWasmAssets = tasks.register<Copy>("copyWasmAssets") {
+// The Kotlin/Wasm toolchain either nests the packages under the project
+// workspace or hoists them to the root build/wasm/node_modules, depending on
+// the version. Look in both so a version bump cannot leave stale runtimes.
+val wasmRuntimeRoots = listOf(wasmNodeModules, hoistedWasmNodeModules)
+
+val copyWasmAssets = tasks.register<Sync>("copyWasmAssets") {
     description = "Copies the sdl/imgui/camera Emscripten runtimes into the web resources."
     dependsOn(":kotlinWasmNpmInstall")
-    from(wasmNodeModules.map { it.dir("sdl-kmp") }) {
-        include("sdl_kmp_glue.js", "sdl_wasm.js", "sdl_wasm.wasm")
-    }
-    from(wasmNodeModules.map { it.dir("imgui-kmp") }) {
-        include("imgui_kmp_glue.js", "imgui_kmp_exports.js", "imgui_wasm.js", "imgui_wasm.wasm")
-    }
-    from(hoistedWasmNodeModules.map { it.dir("camera-kmp") }) {
-        include("camera-kmp-web.js")
+    wasmRuntimeRoots.forEach { root ->
+        from(root.map { it.dir("sdl-kmp") }) {
+            include("sdl_kmp_glue.js", "sdl_wasm.js", "sdl_wasm.wasm")
+        }
+        from(root.map { it.dir("imgui-kmp") }) {
+            include("imgui_kmp_glue.js", "imgui_kmp_exports.js", "imgui_wasm.js", "imgui_wasm.wasm")
+        }
+        from(root.map { it.dir("camera-kmp") }) {
+            include("camera-kmp-web.js")
+        }
     }
     into(layout.buildDirectory.dir("generated/wasmResources"))
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE

@@ -177,9 +177,9 @@ python3 -m http.server 8080 --directory examples/common/build/dist/wasmJs/produc
 ```
 
 The SDL3 and imgui-kmp Java/Kotlin APIs are published on Maven Central
-(`cn.enaium.sdl:sdl-kmp:1.0.14-fixed.3.4.18`, `cn.enaium.imgui:imgui-kmp:1.0.17-fixed.1.93.0`);
+(`cn.enaium.sdl:sdl-kmp:1.0.14-fixed.3.4.18`, `cn.enaium.imgui:imgui-kmp:1.0.19-fixed.1.93.1`);
 the browser runtimes are `@enaium/sdl-kmp@1.0.14-fixed.3.4.18`,
-`@enaium/imgui-kmp@1.0.17-fixed.1.93.0` and `@enaium/camera-kmp@1.0.0`.
+`@enaium/imgui-kmp@1.0.19-fixed.1.93.1` and `@enaium/camera-kmp@1.0.0`.
 
 ## Building from source
 
