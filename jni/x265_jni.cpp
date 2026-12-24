@@ -87,7 +87,17 @@ Java_cn_enaium_x265_JniX265_nativeParamsParse(JNIEnv* env, jclass clazz, jlong h
     return XKY_BAD_ARGUMENT;
   }
   const char* nameChars = env->GetStringUTFChars(name, nullptr);
-  const char* valueChars = value == nullptr ? nullptr : env->GetStringUTFChars(value, nullptr);
+  if (nameChars == nullptr) {
+    return XKY_BAD_ARGUMENT;
+  }
+  const char* valueChars = nullptr;
+  if (value != nullptr) {
+    valueChars = env->GetStringUTFChars(value, nullptr);
+    if (valueChars == nullptr) {
+      env->ReleaseStringUTFChars(name, nameChars);
+      return XKY_BAD_ARGUMENT;
+    }
+  }
   const int result = xky_params_parse(asParams(handle), nameChars, valueChars);
   if (valueChars != nullptr) {
     env->ReleaseStringUTFChars(value, valueChars);
@@ -98,7 +108,13 @@ Java_cn_enaium_x265_JniX265_nativeParamsParse(JNIEnv* env, jclass clazz, jlong h
 
 extern "C" JNIEXPORT jint JNICALL
 Java_cn_enaium_x265_JniX265_nativeParamsPreset(JNIEnv* env, jclass clazz, jlong handle, jstring preset) {
+  if (preset == nullptr) {
+    return XKY_BAD_ARGUMENT;
+  }
   const char* chars = env->GetStringUTFChars(preset, nullptr);
+  if (chars == nullptr) {
+    return XKY_BAD_ARGUMENT;
+  }
   const int result = xky_params_apply_preset(asParams(handle), chars);
   env->ReleaseStringUTFChars(preset, chars);
   return result;
@@ -106,7 +122,13 @@ Java_cn_enaium_x265_JniX265_nativeParamsPreset(JNIEnv* env, jclass clazz, jlong 
 
 extern "C" JNIEXPORT jint JNICALL
 Java_cn_enaium_x265_JniX265_nativeParamsTune(JNIEnv* env, jclass clazz, jlong handle, jstring tune) {
+  if (tune == nullptr) {
+    return XKY_BAD_ARGUMENT;
+  }
   const char* chars = env->GetStringUTFChars(tune, nullptr);
+  if (chars == nullptr) {
+    return XKY_BAD_ARGUMENT;
+  }
   const int result = xky_params_apply_tune(asParams(handle), chars);
   env->ReleaseStringUTFChars(tune, chars);
   return result;
@@ -118,6 +140,9 @@ Java_cn_enaium_x265_JniX265_nativeParamsProfile(JNIEnv* env, jclass clazz, jlong
     return xky_params_apply_profile(asParams(handle), nullptr);
   }
   const char* chars = env->GetStringUTFChars(profile, nullptr);
+  if (chars == nullptr) {
+    return XKY_BAD_ARGUMENT;
+  }
   const int result = xky_params_apply_profile(asParams(handle), chars);
   env->ReleaseStringUTFChars(profile, chars);
   return result;
@@ -176,8 +201,28 @@ Java_cn_enaium_x265_JniX265_nativeEncode(JNIEnv* env,
   }
 
   jbyte* yData = env->GetByteArrayElements(y, nullptr);
-  jbyte* uData = u == nullptr ? nullptr : env->GetByteArrayElements(u, nullptr);
-  jbyte* vData = v == nullptr ? nullptr : env->GetByteArrayElements(v, nullptr);
+  if (yData == nullptr) {
+    return XKY_BAD_ARGUMENT;
+  }
+  jbyte* uData = nullptr;
+  if (u != nullptr) {
+    uData = env->GetByteArrayElements(u, nullptr);
+    if (uData == nullptr) {
+      env->ReleaseByteArrayElements(y, yData, JNI_ABORT);
+      return XKY_BAD_ARGUMENT;
+    }
+  }
+  jbyte* vData = nullptr;
+  if (v != nullptr) {
+    vData = env->GetByteArrayElements(v, nullptr);
+    if (vData == nullptr) {
+      if (uData != nullptr) {
+        env->ReleaseByteArrayElements(u, uData, JNI_ABORT);
+      }
+      env->ReleaseByteArrayElements(y, yData, JNI_ABORT);
+      return XKY_BAD_ARGUMENT;
+    }
+  }
   const int result = xky_encode_planes(
       asEncoder(handle),
       reinterpret_cast<const uint8_t*>(yData),

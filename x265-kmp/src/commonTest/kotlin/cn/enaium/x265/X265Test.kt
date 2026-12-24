@@ -150,6 +150,36 @@ class X265Test {
     }
 
     @Test
+    fun keepsZonesAndTuneThroughEncoderOpen() {
+        X265Param.create(width, height, X265ChromaFormat.I420, X265Preset.ULTRAFAST).use { param ->
+            param.set("bframes", 0)
+            param.set("keyint", 30)
+            param.logLevel = X265LogLevel.NONE
+            param.tune(X265Tune.ZERO_LATENCY)
+            param.set("zones", "0,4,q=30")
+            assertTrue(param.validate())
+
+            X265Encoder.open(param).use { encoder ->
+                assertEquals(width, encoder.parameters.width)
+                assertEquals(height, encoder.parameters.height)
+                assertTrue(encoder.parameters.validate())
+                encoder.headers()
+                val frame = encoder.encode(gradient(0)) ?: encoder.flush().firstOrNull()
+                assertTrue(frame != null && frame.byteSize > 0)
+            }
+        }
+    }
+
+    @Test
+    fun rejectsGettersAfterClose() {
+        val param = X265Param.create(width, height)
+        param.close()
+        assertFailsWith<IllegalStateException> { param.width }
+        assertFailsWith<IllegalStateException> { param.logLevel }
+        assertEquals("X265Param(closed)", param.toString())
+    }
+
+    @Test
     fun rejectsMalformedPictures() {
         assertFailsWith<IllegalArgumentException> {
             X265Picture(ByteArray(4), ByteArray(1), ByteArray(1), 64, 64, X265ChromaFormat.I420)

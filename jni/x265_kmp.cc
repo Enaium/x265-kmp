@@ -114,6 +114,13 @@ int chromaWidth(int width, int csp) {
   return (csp == XKY_CSP_I444) ? width : ((width + 1) / 2);
 }
 
+int chromaHeight(int height, int csp) {
+  if (csp == XKY_CSP_I400) {
+    return 0;
+  }
+  return csp == XKY_CSP_I420 ? ((height + 1) / 2) : height;
+}
+
 }  // namespace
 
 /* ------------------------------------------------------------------------- */
@@ -163,6 +170,10 @@ struct xky_params {
    * re-applied together to keep them composable. */
   char preset[32];
   char tune[32];
+  /* x265 stores film-grain options as raw pointers into the value passed to
+   * x265_param_parse(); keep owned copies so they remain valid until open. */
+  char* filmGrain;
+  char* aomFilmGrain;
 };
 
 namespace {
@@ -177,39 +188,68 @@ void copyString(char* target, size_t size, const char* source) {
   snprintf(target, size, "%s", source);
 }
 
+void freeOptionalString(char** value) {
+  if (*value) {
+    free(*value);
+    *value = NULL;
+  }
+}
+
+int replaceOptionalString(char** value, const char* source) {
+  char* copy = NULL;
+  if (source) {
+    const size_t length = strlen(source);
+    copy = static_cast<char*>(malloc(length + 1));
+    if (!copy) {
+      return -1;
+    }
+    memcpy(copy, source, length + 1);
+  }
+  free(*value);
+  *value = copy;
+  return 0;
+}
+
 /* Applies the tracked preset and tune, then restores the source geometry that
  * belongs to the caller rather than to a preset. */
 int applyPresetAndTune(xky_params* params, const char* preset, const char* tune) {
-  const int width = params->param->sourceWidth;
-  const int height = params->param->sourceHeight;
-  const int csp = params->param->internalCsp;
-  const int fpsNum = params->param->fpsNum;
-  const int fpsDenom = params->param->fpsDenom;
-  const int sourceBitDepth = params->param->sourceBitDepth;
-
+  x265_param previous = *params->param;
+  char newPreset[sizeof(params->preset)];
+  char newTune[sizeof(params->tune)];
   const char* effectivePreset = preset ? preset : params->preset;
-  const char* effectiveTune = tune ? tune : params->tune;
   if (effectivePreset[0] == '\0') {
     effectivePreset = "medium";
   }
+  copyString(newPreset, sizeof(newPreset), effectivePreset);
+  copyString(newTune, sizeof(newTune), tune ? tune : params->tune);
 
+  /* x265_param_default_preset() only reads these pointers during the call;
+   * the stable tune pointer is installed below after it succeeds. */
   const int result = x265_param_default_preset(
       params->param,
-      effectivePreset,
-      effectiveTune[0] == '\0' ? NULL : effectiveTune);
+      newPreset,
+      newTune[0] == '\0' ? NULL : newTune);
   if (result < 0) {
+    /* Restore the previous block intact (the reset did not free anything). */
+    *params->param = previous;
     return result;
   }
 
-  copyString(params->preset, sizeof(params->preset), effectivePreset);
-  copyString(params->tune, sizeof(params->tune), effectiveTune);
+  /* The reset cleared the new block, so release what the previous one owned. */
+  x265_zone_free(&previous);
+  freeOptionalString(&params->filmGrain);
+  freeOptionalString(&params->aomFilmGrain);
 
-  params->param->sourceWidth = width;
-  params->param->sourceHeight = height;
-  params->param->internalCsp = csp;
-  params->param->fpsNum = fpsNum;
-  params->param->fpsDenom = fpsDenom;
-  params->param->sourceBitDepth = sourceBitDepth;
+  copyString(params->preset, sizeof(params->preset), newPreset);
+  copyString(params->tune, sizeof(params->tune), newTune);
+  params->param->tune = params->tune[0] ? params->tune : NULL;
+
+  params->param->sourceWidth = previous.sourceWidth;
+  params->param->sourceHeight = previous.sourceHeight;
+  params->param->internalCsp = previous.internalCsp;
+  params->param->fpsNum = previous.fpsNum;
+  params->param->fpsDenom = previous.fpsDenom;
+  params->param->sourceBitDepth = previous.sourceBitDepth;
   return 0;
 }
 
@@ -230,6 +270,8 @@ extern "C" xky_params* xky_params_create(int width, int height, int csp) {
   }
   params->preset[0] = '\0';
   params->tune[0] = '\0';
+  params->filmGrain = NULL;
+  params->aomFilmGrain = NULL;
 
   x265_param_default(params->param);
   params->param->sourceWidth = width;
@@ -254,6 +296,8 @@ extern "C" void xky_params_free(xky_params* params) {
   if (params->param) {
     x265_param_free(params->param);
   }
+  freeOptionalString(&params->filmGrain);
+  freeOptionalString(&params->aomFilmGrain);
   delete params;
 }
 
@@ -261,7 +305,51 @@ extern "C" int xky_params_parse(xky_params* params, const char* name, const char
   if (!params || !name) {
     return XKY_BAD_ARGUMENT;
   }
-  return x265_param_parse(params->param, name, value);
+  const bool zones = strcmp(name, "zones") == 0;
+  x265_zone* oldZones = NULL;
+  int oldZoneCount = 0;
+  int oldZoneFileCount = 0;
+  if (zones) {
+    oldZones = params->param->rc.zones;
+    oldZoneCount = params->param->rc.zoneCount;
+    oldZoneFileCount = params->param->rc.zonefileCount;
+  }
+
+  const int result = x265_param_parse(params->param, name, value);
+  if (zones && params->param->rc.zones != oldZones) {
+    if (result == 0) {
+      x265_param old = {};
+      old.rc.zones = oldZones;
+      old.rc.zoneCount = oldZoneCount;
+      old.rc.zonefileCount = oldZoneFileCount;
+      x265_zone_free(&old);
+    } else {
+      /* A failed zones parse may leave a freshly allocated array behind. */
+      x265_param partial = {};
+      partial.rc.zones = params->param->rc.zones;
+      partial.rc.zoneCount = params->param->rc.zoneCount;
+      x265_zone_free(&partial);
+      params->param->rc.zones = oldZones;
+      params->param->rc.zoneCount = oldZoneCount;
+      params->param->rc.zonefileCount = oldZoneFileCount;
+    }
+  }
+  if (result != 0) {
+    return result;
+  }
+
+  if (strcmp(name, "film-grain") == 0) {
+    if (replaceOptionalString(&params->filmGrain, params->param->filmGrain) < 0) {
+      return X265_PARAM_BAD_VALUE;
+    }
+    params->param->filmGrain = params->filmGrain;
+  } else if (strcmp(name, "aom-film-grain") == 0) {
+    if (replaceOptionalString(&params->aomFilmGrain, params->param->aomFilmGrain) < 0) {
+      return X265_PARAM_BAD_VALUE;
+    }
+    params->param->aomFilmGrain = params->aomFilmGrain;
+  }
+  return 0;
 }
 
 extern "C" int xky_params_apply_preset(xky_params* params, const char* preset) {
@@ -346,11 +434,18 @@ extern "C" int xky_params_get_int(const xky_params* params, int field) {
 
 struct xky_encoder {
   x265_encoder* encoder;
-  xky_params* params; /* owned copy of the effective parameters */
   x265_picture picture;
   int width;
   int height;
   int csp;
+  /* Strings copied from the opening parameters. x265's internal parameter
+   * copy keeps pointers to them for the lifetime of the encoder. */
+  char preset[32];
+  char tune[32];
+  char* filmGrain;
+  char* aomFilmGrain;
+  int zoneCount;
+  int zoneIsFile;
 
   /* Result of the most recent successful call. */
   std::vector<uint8_t> blob;
@@ -460,61 +555,78 @@ extern "C" xky_encoder* xky_encoder_open(const xky_params* params) {
     return NULL;
   }
   handle->encoder = NULL;
-  handle->params = NULL;
+  handle->preset[0] = '\0';
+  handle->tune[0] = '\0';
+  handle->filmGrain = NULL;
+  handle->aomFilmGrain = NULL;
+  handle->zoneCount = 0;
+  handle->zoneIsFile = 0;
+  handle->width = params->param->sourceWidth;
+  handle->height = params->param->sourceHeight;
+  handle->csp = params->param->internalCsp;
   handle->nalCount = 0;
   handle->sliceType = XKY_TYPE_AUTO;
   handle->pts = 0;
   handle->dts = 0;
 
-  /* The encoder keeps its own parameter copy; ours backs xky_encoder_parameters
-   * and the input-picture initialisation. */
-  handle->params = new (std::nothrow) xky_params();
-  if (!handle->params) {
+  copyString(handle->preset, sizeof(handle->preset), params->preset);
+  copyString(handle->tune, sizeof(handle->tune), params->tune);
+  if (replaceOptionalString(&handle->filmGrain, params->filmGrain) < 0 ||
+      replaceOptionalString(&handle->aomFilmGrain, params->aomFilmGrain) < 0) {
+    freeOptionalString(&handle->filmGrain);
+    freeOptionalString(&handle->aomFilmGrain);
     delete handle;
     return NULL;
   }
-  handle->params->param = allocParam();
-  handle->params->preset[0] = '\0';
-  handle->params->tune[0] = '\0';
-  if (!handle->params->param) {
-    delete handle->params;
+  handle->zoneIsFile = params->param->rc.zonefileCount > 0 ? 1 : 0;
+  handle->zoneCount = handle->zoneIsFile
+                          ? params->param->rc.zonefileCount
+                          : params->param->rc.zoneCount;
+
+  /* x265_encoder_open() copies the numeric fields and borrows the string
+   * pointers from the supplied block. Give it a temporary shallow copy so the
+   * caller's block is never mutated, and point string fields at the copies
+   * owned by this handle so they outlive the caller's parameter block. */
+  x265_param* work = static_cast<x265_param*>(malloc(sizeof(x265_param)));
+  if (!work) {
+    freeOptionalString(&handle->filmGrain);
+    freeOptionalString(&handle->aomFilmGrain);
     delete handle;
     return NULL;
   }
-  x265::x265_copy_params(handle->params->param, params->param);
-  copyString(handle->params->preset, sizeof(handle->params->preset), params->preset);
-  copyString(handle->params->tune, sizeof(handle->params->tune), params->tune);
+  *work = *params->param;
+  work->tune = handle->tune[0] ? handle->tune : NULL;
+  work->filmGrain = handle->filmGrain;
+  work->aomFilmGrain = handle->aomFilmGrain;
 
   /* x265's x265_nal payloads carry their own framing: a start code when
    * bAnnexB is set, or a 4-byte length prefix otherwise. The binding exposes
    * raw NAL units and lets the caller add Annex-B start codes, so the
    * length-prefixed form is requested here and stripped on output. */
-  x265_param_parse(handle->params->param, "annexb", "0");
+  x265_param_parse(work, "annexb", "0");
 
 #if defined(XKY_SINGLE_THREADED)
   /* Emscripten builds run without pthreads: no worker pool and no WPP. */
-  x265_param_parse(handle->params->param, "pools", "none");
-  x265_param_parse(handle->params->param, "frame-threads", "1");
-  x265_param_parse(handle->params->param, "wpp", "0");
-  x265_param_parse(handle->params->param, "pmode", "0");
-  x265_param_parse(handle->params->param, "pme", "0");
-  x265_param_parse(handle->params->param, "lookahead-slices", "0");
-  x265_param_parse(handle->params->param, "threaded-me", "0");
+  x265_param_parse(work, "pools", "none");
+  x265_param_parse(work, "frame-threads", "1");
+  x265_param_parse(work, "wpp", "0");
+  x265_param_parse(work, "pmode", "0");
+  x265_param_parse(work, "pme", "0");
+  x265_param_parse(work, "lookahead-slices", "0");
+  x265_param_parse(work, "threaded-me", "0");
 #endif
 
-  handle->width = handle->params->param->sourceWidth;
-  handle->height = handle->params->param->sourceHeight;
-  handle->csp = handle->params->param->internalCsp;
-
-  handle->encoder = x265_encoder_open(handle->params->param);
+  handle->encoder = x265_encoder_open(work);
   if (!handle->encoder) {
-    x265_param_free(handle->params->param);
-    delete handle->params;
+    free(work);
+    freeOptionalString(&handle->filmGrain);
+    freeOptionalString(&handle->aomFilmGrain);
     delete handle;
     return NULL;
   }
 
-  x265_picture_init(handle->params->param, &handle->picture);
+  x265_picture_init(work, &handle->picture);
+  free(work);
   return handle;
 }
 
@@ -525,20 +637,63 @@ extern "C" void xky_encoder_close(xky_encoder* handle) {
   if (handle->encoder) {
     x265_encoder_close(handle->encoder);
   }
-  if (handle->params) {
-    x265_param_free(handle->params->param);
-    delete handle->params;
-  }
+  freeOptionalString(&handle->filmGrain);
+  freeOptionalString(&handle->aomFilmGrain);
   delete handle;
 }
 
 extern "C" int xky_encoder_parameters(const xky_encoder* handle, xky_params* params) {
-  if (!handle || !params) {
+  if (!handle || !params || !params->param) {
     return XKY_BAD_ARGUMENT;
   }
+
+  /* Release what the output block owned before x265 overwrites its fields. */
+  x265_zone_free(params->param);
+  params->param->rc.zones = NULL;
+  params->param->rc.zoneCount = 0;
+  params->param->rc.zonefileCount = 0;
+  freeOptionalString(&params->filmGrain);
+  freeOptionalString(&params->aomFilmGrain);
+  params->param->filmGrain = NULL;
+  params->param->aomFilmGrain = NULL;
+
+  x265_zone* allocatedZones = NULL;
+  if (handle->zoneCount > 0) {
+    allocatedZones = x265_zone_alloc(handle->zoneCount, handle->zoneIsFile ? 1 : 0);
+    if (!allocatedZones) {
+      return XKY_ERROR;
+    }
+    params->param->rc.zones = allocatedZones;
+    if (handle->zoneIsFile) {
+      params->param->rc.zonefileCount = handle->zoneCount;
+    } else {
+      params->param->rc.zoneCount = handle->zoneCount;
+    }
+  }
+
   x265_encoder_parameters(handle->encoder, params->param);
-  copyString(params->preset, sizeof(params->preset), handle->params->preset);
-  copyString(params->tune, sizeof(params->tune), handle->params->tune);
+
+  if (allocatedZones && params->param->rc.zones != allocatedZones) {
+    /* x265 dropped the zones; do not leak the preallocated array. */
+    x265_param orphan = {};
+    orphan.rc.zones = allocatedZones;
+    if (handle->zoneIsFile) {
+      orphan.rc.zonefileCount = handle->zoneCount;
+    } else {
+      orphan.rc.zoneCount = handle->zoneCount;
+    }
+    x265_zone_free(&orphan);
+  }
+
+  copyString(params->preset, sizeof(params->preset), handle->preset);
+  copyString(params->tune, sizeof(params->tune), handle->tune);
+  if (replaceOptionalString(&params->filmGrain, handle->filmGrain) < 0 ||
+      replaceOptionalString(&params->aomFilmGrain, handle->aomFilmGrain) < 0) {
+    return XKY_ERROR;
+  }
+  params->param->tune = params->tune[0] ? params->tune : NULL;
+  params->param->filmGrain = params->filmGrain;
+  params->param->aomFilmGrain = params->aomFilmGrain;
   return 0;
 }
 
@@ -617,21 +772,41 @@ extern "C" int xky_encode_packed(xky_encoder* handle, uint8_t* data, int size) {
   const int strideU = readI32(data, 20);
   const int strideV = readI32(data, 24);
   const int64_t pts = readI64(data, 32);
-  const int offsetY = readI32(data, 40);
-  const int offsetU = readI32(data, 44);
-  const int offsetV = readI32(data, 48);
+  if (width <= 0 || height <= 0 || !isKnownCsp(csp) ||
+      strideY <= 0 || strideU < 0 || strideV < 0) {
+    return XKY_BAD_ARGUMENT;
+  }
 
-  auto plane = [data, size](int offset) -> const uint8_t* {
-    if (offset <= 0 || offset >= size) {
-      return NULL;
-    }
-    return data + offset;
+  const int strides[3] = {strideY, strideU, strideV};
+  const int planeWidths[3] = {
+      width,
+      chromaWidth(width, csp),
+      chromaWidth(width, csp),
   };
+  const int planeHeights[3] = {
+      height,
+      chromaHeight(height, csp),
+      chromaHeight(height, csp),
+  };
+  const int planeCount = csp == XKY_CSP_I400 ? 1 : 3;
+  const uint8_t* planes[3] = {NULL, NULL, NULL};
+  for (int index = 0; index < planeCount; index++) {
+    const int offset = readI32(data, 40 + index * 4);
+    if (offset < XKY_INPUT_HEADER_SIZE || strides[index] < planeWidths[index]) {
+      return XKY_BAD_ARGUMENT;
+    }
+    const int64_t end = static_cast<int64_t>(offset) +
+                        static_cast<int64_t>(strides[index]) * planeHeights[index];
+    if (end > size) {
+      return XKY_BAD_ARGUMENT;
+    }
+    planes[index] = data + offset;
+  }
 
   return xky_encode_planes(handle,
-                           plane(offsetY),
-                           plane(offsetU),
-                           plane(offsetV),
+                           planes[0],
+                           planes[1],
+                           planes[2],
                            strideY,
                            strideU,
                            strideV,

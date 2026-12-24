@@ -171,7 +171,10 @@ class X265Param internal constructor(internal val handle: X265ParamsHandle) : Au
         return X265Native.paramsValidate(handle) == 0
     }
 
-    internal fun getInt(field: X265Field): Int = X265Native.paramsGetInt(handle, field.value)
+    internal fun getInt(field: X265Field): Int {
+        checkOpen()
+        return X265Native.paramsGetInt(handle, field.value)
+    }
 
     override fun close() {
         if (!closed) {
@@ -181,7 +184,11 @@ class X265Param internal constructor(internal val handle: X265ParamsHandle) : Au
     }
 
     override fun toString(): String =
-        "X265Param(${width}x$height $chromaFormat, bitDepth=$bitDepth, threads=$frameThreads)"
+        if (closed) {
+            "X265Param(closed)"
+        } else {
+            "X265Param(${width}x$height $chromaFormat, bitDepth=$bitDepth, threads=$frameThreads)"
+        }
 
     private fun apply(name: String, value: String): X265Param {
         checkOpen()

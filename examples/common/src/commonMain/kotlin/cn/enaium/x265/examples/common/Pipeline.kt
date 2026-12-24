@@ -171,6 +171,7 @@ private class CameraSource {
             val camera = system.defaultCamera(settings.lensFacing)
                 ?: system.cameras().firstOrNull()
             if (camera == null) {
+                close()
                 source = "no camera - synthetic test pattern"
                 return
             }
@@ -196,6 +197,7 @@ private class CameraSource {
             source = "${camera.name} ${session.format.width}x${session.format.height} " +
                 "@${session.format.frameRate}fps (${system.name})"
         } catch (t: Throwable) {
+            close()
             error = t.message ?: t.toString()
             source = "camera unavailable - synthetic test pattern"
         }
@@ -312,13 +314,20 @@ private class EncodeDecodeLoop {
             param.set("repeat-headers", true)
             param.logLevel = X265LogLevel.NONE
             val opened = X265Encoder.open(param)
-            platformFramesAtStart = decodedFrames
-            platformDecoder = createPlatformDecoder(
-                PlatformCodecKind.HEVC,
-                width,
-                height,
-                opened.headers().parameterSets(),
-            )
+            try {
+                platformFramesAtStart = decodedFrames
+                platformDecoder = createPlatformDecoder(
+                    PlatformCodecKind.HEVC,
+                    width,
+                    height,
+                    opened.headers().parameterSets(),
+                )
+            } catch (t: Throwable) {
+                runCatching { platformDecoder?.close() }
+                platformDecoder = null
+                runCatching { opened.close() }
+                throw t
+            }
             return opened.also { encoder = it }
         } finally {
             param.close()
