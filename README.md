@@ -8,7 +8,7 @@ target. One C ABI (`jni/include/x265_kmp.h`) drives the JNI bridge, the
 Kotlin/Native cinterop and the WebAssembly build, so every platform shares the
 same parameter handling, input validation and result format.
 
-Binding version: **1.0.1-fixed.4.2.0** (x265 4.2, binding revision 1).
+Binding version: **1.0.2-fixed.4.2.0** (x265 4.2, binding revision 2).
 
 ## Supported targets
 
@@ -64,7 +64,7 @@ x265's normal thread pool.
 
 ```kotlin
 dependencies {
-    implementation("cn.enaium.x265:x265-kmp:1.0.1-fixed.4.2.0")
+    implementation("cn.enaium.x265:x265-kmp:1.0.2-fixed.4.2.0")
 }
 ```
 
